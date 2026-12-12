@@ -93,7 +93,9 @@ export class ProfilePanel extends MeasurePanel{
 
 		let elShow2DProfile = this.elContent.find(`#show_2d_profile`);
 		elShow2DProfile.click(() => {
-			this.propertiesPanel.viewer.profileWindow.show();
+			if (this.propertiesPanel.viewer.profileWindow && this.propertiesPanel.viewer.profileWindowController.useLegacyWindow) {
+				this.propertiesPanel.viewer.profileWindow.show();
+			}
 			this.propertiesPanel.viewer.profileWindowController.setProfile(measurement);
 		});
 

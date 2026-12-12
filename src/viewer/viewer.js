@@ -129,6 +129,8 @@ export class Viewer extends EventDispatcher{
 
 		this.pointCloudLoadedCallback = args.onPointCloudLoaded || function () {};
 
+		this.enableLegacyProfileWindow = args.enableLegacyProfileWindow !== false;
+
 		// if( /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent) ) {
 		//	defaultSettings.navigation = "Orbit";
 		// }
@@ -255,6 +257,7 @@ export class Viewer extends EventDispatcher{
 		}
 
 		this.setScene(scene);
+		this.profileWindowController = new ProfileWindowController(this);
 
 		{
 			this.inputHandler = new InputHandler(this);
@@ -1425,28 +1428,35 @@ export class Viewer extends EventDispatcher{
 		this.mapView = new MapView(this);
 		this.mapView.init();
 
-		let elProfile = $('<div>').load(new URL(Potree.scriptPath + '/profile.html').href, () => {
-			//console.log("Loaded profile window ");
-			$(this.renderArea).append(elProfile.children());
-			this.profileWindow = new ProfileWindow(this);
-			this.profileWindowController = new ProfileWindowController(this);
-
-			$('#profile_window').draggable({
-				handle: $('#profileInfo'),
-				containment: $(this.renderArea),
-			});
-			$('#profile_window').resizable({
-				containment: $(this.renderArea),
-				handles: 'n, e, s, w'
-			});
-
+		let onProfileGUIReady = () => {
 			$(() => {
 				this.guiLoaded = true;
 				for(let task of this.guiLoadTasks){
 					task();
 				}
 			});
-		});
+		};
+
+		if (this.enableLegacyProfileWindow) {
+			let elProfile = $('<div>').load(new URL(Potree.scriptPath + '/profile.html').href, () => {
+				$(this.renderArea).append(elProfile.children());
+				this.profileWindow = new ProfileWindow(this);
+				this.profileWindowController.attachWindow(this.profileWindow);
+
+				$('#profile_window').draggable({
+					handle: $('#profileInfo'),
+					containment: $(this.renderArea),
+				});
+				$('#profile_window').resizable({
+					containment: $(this.renderArea),
+					handles: 'n, e, s, w'
+				});
+
+				onProfileGUIReady();
+			});
+		} else {
+			onProfileGUIReady();
+		}
 
 
 		i18n.init({

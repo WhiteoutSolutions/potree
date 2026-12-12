@@ -96,6 +96,13 @@ export class ProfileRequest {
 	}
 
 	update(){
+		if(this.debugProfileData && this.lastDebugTimestamp === undefined){
+			console.debug('[ProfileData] Extraction update loop started', {
+				pointcloud: this.pointcloud.name,
+				queuedNodes: this.priorityQueue.size()
+			});
+			this.lastDebugTimestamp = performance.now();
+		}
 		if(!this.updateGeneratorInstance){
 			this.updateGeneratorInstance = this.updateGenerator();
 		}
@@ -120,6 +127,19 @@ export class ProfileRequest {
 		for (let i = 0; i < Math.min(maxNodesPerUpdate, this.priorityQueue.size()); i++) {
 			let element = this.priorityQueue.pop();
 			let node = element.node;
+
+			if(this.debugProfileData && performance.now() - this.lastDebugTimestamp >= 1000){
+				console.debug('[ProfileData] Extraction node status', {
+					pointcloud: this.pointcloud.name,
+					node: node.name,
+					loaded: node.loaded,
+					loading: node.loading,
+					queuedNodes: this.priorityQueue.size(),
+					pointsServed: this.pointsServed,
+					bufferedPoints: this.temporaryResult.size()
+				});
+				this.lastDebugTimestamp = performance.now();
+			}
 
 			if(node.level > this.maxDepth){
 				continue;

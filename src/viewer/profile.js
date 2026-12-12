@@ -896,13 +896,12 @@ export class ProfileWindow extends EventDispatcher {
 
 		this.requestScaleUpdate();
 	}
-};
-
+}; 
+ 
 export class ProfileWindowController {
 	constructor (viewer) {
 		this.viewer = viewer;
-		this.profileWindow = viewer.profileWindow;
-		this.elWidthSlider = this.profileWindow.elRoot.find(`#sldProfileWidth`);
+		this.profileWindow = null;
 		this.profile = null;
 		this.numPoints = 0;
 		this.threshold = 60 * 1000;
@@ -911,16 +910,28 @@ export class ProfileWindowController {
 		this.scheduledRecomputeTime = null;
 
 		this.enabled = true;
+		this.useLegacyWindow = viewer.enableLegacyProfileWindow;
 
 		this.requests = [];
+		this.dataCallbacks = [];
+		this.debugProfileData = false;
 
 		this._recompute = () => { this.recompute(); };
+		this._widthListener = () => {
+			if (this.elWidthSlider && this.elWidthSlider.spinner('value') !== this.profile.getWidth()) {
+				this.elWidthSlider.spinner('value', this.profile.getWidth());
+			}
+		};
 
 		this.viewer.addEventListener("scene_changed", e => {
 			e.oldScene.removeEventListener("pointcloud_added", this._recompute);
 			e.scene.addEventListener("pointcloud_added", this._recompute);
 		});
 		this.viewer.scene.addEventListener("pointcloud_added", this._recompute);
+	}
+
+	attachWindow (profileWindow) {
+		this.profileWindow = profileWindow;
 
 		$("#potree_profile_rotate_amount").val(parseInt(this.rotateAmount));
 		$("#potree_profile_rotate_amount").on("input", (e) => {
@@ -1035,22 +1046,24 @@ export class ProfileWindowController {
 				profile.setPosition(i, points[i].clone().add(move));
 			}
 		});
+
+		if (this.profile && this.useLegacyWindow) {
+			this.recompute();
+		}
 	}
 
 	setProfile (profile) {
-		let widthListener = (event) => {
-			let value = this.elWidthSlider.spinner('value');
-			if (value !== this.profile.getWidth()) {
-				this.elWidthSlider.spinner('value', this.profile.getWidth());
-			}
-		};
-		//this.propertiesPanel.addVolatileListener(this.profile, "width_changed", widthListener);
-		if (this.profile !== null && this.profile !== profile) {
+		this.logProfileData('Profile selected', {
+			name: profile && profile.name,
+			markers: profile && profile.points.length,
+			width: profile && profile.width
+		});
+		if (this.profile !== null) {
 			this.profile.removeEventListener('marker_moved', this._recompute);
 			this.profile.removeEventListener('marker_added', this._recompute);
 			this.profile.removeEventListener('marker_removed', this._recompute);
 			this.profile.removeEventListener('width_changed', this._recompute);
-			this.profile.removeEventListener('width_changed', widthListener);
+			this.profile.removeEventListener('width_changed', this._widthListener);
 		}
 
 		this.profile = profile;
@@ -1060,35 +1073,62 @@ export class ProfileWindowController {
 			this.profile.addEventListener('marker_added', this._recompute);
 			this.profile.addEventListener('marker_removed', this._recompute);
 			this.profile.addEventListener('width_changed', this._recompute);
-			this.profile.addEventListener('width_changed', widthListener);
+			this.profile.addEventListener('width_changed', this._widthListener);
 		}
 
+		this._widthListener();
 		this.recompute();
 	}
 
 	reset () {
-		this.profileWindow.reset();
+		this.logProfileData('Resetting profile data', {
+			requests: this.requests.length,
+			callbacks: this.dataCallbacks.length
+		});
+		if (this.useLegacyWindow && this.profileWindow) {
+			this.profileWindow.reset();
+		}
 
 		this.numPoints = 0;
 
-		if (this.profile) {
-			for (let request of this.requests) {
-				request.cancel();
-			}
+		this.cancel();
+
+		for (let callback of this.dataCallbacks) {
+			callback({
+				type: 'reset'
+			});
 		}
 	}
 
 	progressHandler (pointcloud, progress) {
+		this.logProfileData('Delivering progress to callbacks', {
+			pointcloud: pointcloud.name,
+			segments: progress.segments.length,
+			points: progress.size(),
+			callbacks: this.dataCallbacks.length,
+			useLegacyWindow: this.useLegacyWindow
+		});
 		for (let segment of progress.segments) {
-			this.profileWindow.addPoints(pointcloud, segment.points);
+			if (this.useLegacyWindow && this.profileWindow) {
+				this.profileWindow.addPoints(pointcloud, segment.points);
+			}
+
 			this.numPoints += segment.points.numPoints;
+
+			for (let callback of this.dataCallbacks) {
+				callback({
+					type: 'progress',
+					pointcloud: pointcloud,
+					segment: segment,
+					points: segment.points
+				});
+			}
 		}
 	}
 
 	cancel () {
-		for (let request of this.requests) {
+		for (let request of this.requests.slice()) {
 			request.cancel();
-			// request.finishLevelThenCancel();
 		}
 
 		this.requests = [];
@@ -1099,15 +1139,25 @@ export class ProfileWindowController {
 			request.finishLevelThenCancel();
 		}
 
-		this.requests = [];
 	}
 
 	recompute () {
+		this.logProfileData('Recomputing profile', {
+			hasProfile: !!this.profile,
+			enabled: this.enabled,
+			frozen: this.viewer.freeze,
+			callbacks: this.dataCallbacks.length,
+			pointclouds: this.viewer.scene.pointclouds.map(p => ({
+				name: p.name, visible: p.visible
+			}))
+		});
 		if (!this.profile) {
+			this.logProfileData('No profile selected; no requests created');
 			return;
 		}
 
 		if (this.scheduledRecomputeTime !== null && this.scheduledRecomputeTime > new Date().getTime()) {
+			this.logProfileData('Recompute skipped: already scheduled');
 			return;
 		} else {
 			this.scheduledRecomputeTime = new Date().getTime() + 100;
@@ -1117,31 +1167,169 @@ export class ProfileWindowController {
 		this.reset();
 
 		for (let pointcloud of this.viewer.scene.pointclouds.filter(p => p.visible)) {
+			this.logProfileData('Creating extraction request', {pointcloud: pointcloud.name});
 			let request = pointcloud.getPointsInProfile(this.profile, null, {
 				'onProgress': (event) => {
+					this.logProfileData('Extraction progress received', {
+						pointcloud: pointcloud.name,
+						points: event.points.size()
+					});
 					if (!this.enabled) {
+						this.logProfileData('Progress ignored: controller disabled');
 						return;
 					}
 
 					this.progressHandler(pointcloud, event.points);
 
 					if (this.numPoints > this.threshold) {
+						this.logProfileData('Point threshold reached', {
+							points: this.numPoints, threshold: this.threshold
+						});
 						this.finishLevelThenCancel();
 					}
 				},
 				'onFinish': (event) => {
+					this.requests = this.requests.filter(r => r !== event.request);
+					this.logProfileData('Extraction finished', {
+						pointcloud: pointcloud.name,
+						pointsServed: event.request.pointsServed,
+						callbacks: this.dataCallbacks.length
+					});
 					if (!this.enabled) {
 
 					}
+
+					for (let callback of this.dataCallbacks) {
+						callback({
+							type: 'finish',
+							pointcloud: pointcloud
+						});
+					}
 				},
 				'onCancel': () => {
+					this.requests = this.requests.filter(r => r !== request);
+					this.logProfileData('Extraction cancelled', {pointcloud: pointcloud.name});
 					if (!this.enabled) {
 
+					}
+
+					for (let callback of this.dataCallbacks) {
+						callback({
+							type: 'cancel',
+							pointcloud: pointcloud
+						});
 					}
 				}
 			});
 
+			request.debugProfileData = this.debugProfileData;
 			this.requests.push(request);
 		}
 	}
+
+	setProfileDataDebug(enabled) {
+		this.debugProfileData = enabled;
+		for (let request of this.requests) {
+			request.debugProfileData = enabled;
+		}
+		this.logProfileData('Diagnostics enabled', {
+			hasProfile: !!this.profile,
+			callbacks: this.dataCallbacks.length,
+			requests: this.requests.length,
+			frozen: this.viewer.freeze
+		});
+		return this;
+	}
+
+	logProfileData(message, details) {
+		if (this.debugProfileData) {
+			console.debug(`[ProfileData] ${message}`, details);
+		}
+	}
+
+	/**
+	 * Register a callback to receive profile data updates.
+	 * Callback receives events with type: 'progress', 'finish', 'cancel', 'reset'
+	 * 
+	 * Example:
+	 * controller.onProfileData(({ type, pointcloud, segment, points }) => {
+	 *   if (type === 'progress') {
+	 *     // segment contains: start, end, length, points
+	 *     // points.data contains: position, mileage, rgba, etc.
+	 *     // points.numPoints is the count
+	 *   }
+	 * });
+	 * 
+	 * @param {Function} callback - Called with event objects
+	 */
+	onProfileData(callback) {
+		if (typeof callback === 'function') {
+			this.dataCallbacks.push(callback);
+			this.logProfileData('Callback registered', {
+				callbacks: this.dataCallbacks.length,
+				hasProfile: !!this.profile
+			});
+		} else {
+			console.warn('[ProfileData] Callback not registered: expected a function');
+		}
+		return this;
+	}
+
+	/**
+	 * Remove a registered profile data callback
+	 * @param {Function} callback - The callback to remove
+	 */
+	offProfileData(callback) {
+		const index = this.dataCallbacks.indexOf(callback);
+		if (index >= 0) {
+			this.dataCallbacks.splice(index, 1);
+		}
+		this.logProfileData('Callback removal', {
+			removed: index >= 0, callbacks: this.dataCallbacks.length
+		});
+		return this;
+	}
+
+	/**
+	 * Enable or disable the legacy profile window rendering.
+	 * When disabled, only callbacks receive data.
+	 * @param {Boolean} enabled - True to use legacy window, false to disable
+	 */
+	setUseLegacyWindow(enabled) {
+		if (enabled && !this.profileWindow) {
+			throw new Error('Legacy profile window is unavailable; enable it before loading the GUI.');
+		}
+		this.useLegacyWindow = enabled;
+		if (!enabled && this.profileWindow && this.profileWindow.elRoot) {
+			this.profileWindow.elRoot.hide();
+		} else if (enabled && this.profile && this.profileWindow) {
+			this.recompute();
+		}
+		return this;
+	}
+
+	/**
+	 * Check if legacy window is enabled
+	 * @returns {Boolean}
+	 */
+	isLegacyWindowEnabled() {
+		return this.useLegacyWindow;
+	}
+
+	/**
+	 * Get the current profile being displayed
+	 * @returns {Profile}
+	 */
+	getProfile() {
+		return this.profile;
+	}
+
+	/**
+	 * Get total points processed so far
+	 * @returns {Number}
+	 */
+	getNumPoints() {
+		return this.numPoints;
+	}
 };
+
